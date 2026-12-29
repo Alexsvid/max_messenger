@@ -71,7 +71,6 @@ class MaxMessengerConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._token: str | None = None
         self._chats: dict[int, str] = {}
-        self._reauth_entry_id: str | None = None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 1: paste a login token."""
@@ -115,7 +114,6 @@ class MaxMessengerConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Entry started reauth (token revoked or setup failed on auth)."""
-        self._reauth_entry_id = self.context["entry_id"]
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -132,7 +130,7 @@ class MaxMessengerConfigFlow(ConfigFlow, domain=DOMAIN):
             except MaxConnectionError:
                 errors["base"] = "cannot_connect"
             else:
-                entry = self.hass.config_entries.async_get_entry(self._reauth_entry_id)
+                entry = self._get_reauth_entry()
                 if entry is None:
                     return self.async_abort(reason="reauth_successful")
                 # pymax prefers the saved session over the config token, so
