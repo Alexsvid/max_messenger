@@ -1,0 +1,51 @@
+"""The MAX Messenger integration: direct MAX notifications from Home Assistant."""
+
+from __future__ import annotations
+
+import logging
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
+from homeassistant.helpers import config_validation as cv
+
+from .client import MaxAuthError, MaxBridge, MaxConnectionError
+from .const import DOMAIN, PLATFORMS
+
+_LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Connect the MAX client and create notify entities."""
+    bridge = MaxBridge(hass, entry)
+    try:
+        await bridge.async_connect()
+    except MaxAuthError as exc:
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="auth_failed"
+        ) from exc
+    except MaxConnectionError as exc:
+        raise ConfigEntryError(
+            translation_domain=DOMAIN, translation_key="cannot_connect"
+        ) from exc
+
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = bridge
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    return True
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the entry when options (chat selection) change."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload platforms and stop the client."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        bridge: MaxBridge = hass.data[DOMAIN].pop(entry.entry_id)
+        await bridge.async_shutdown()
+    return unload_ok

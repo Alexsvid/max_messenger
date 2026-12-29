@@ -1,0 +1,53 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Подключение аккаунта MAX",
+        "description": "Вставьте login token из готовой pymax-сессии. Получите его скриптом tools/extract_token.py по session.db старого моста MAX→MQTT (мост заранее остановите: два клиента на одном аккаунте конфликтуют).",
+        "data": {
+          "token": "Login token"
+        }
+      },
+      "notify_chats": {
+        "title": "Выбор чатов для уведомлений",
+        "description": "Для каждого выбранного чата будет создана своя notify-сущность (на аккаунте найдено чатов: {chats_count}). Список можно менять позже через «Настроить».",
+        "data": {
+          "notify_chats": "Чаты, для которых создать notify-сущности"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Переподключение аккаунта MAX",
+        "description": "MAX отклонил прежний login token. Вставьте свежий (tools/extract_token.py по session.db моста)."
+      }
+    },
+    "error": {
+      "auth_failed": "MAX отклонил токен (FAIL_LOGIN_TOKEN). Убедитесь, что мост остановлен, и извлеките токен заново.",
+      "cannot_connect": "Не удалось связаться с API MAX. Проверьте интернет на хосте HA и повторите."
+    },
+    "abort": {
+      "reauth_successful": "Аккаунт MAX переподключён."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Чаты для уведомлений",
+        "description": "Отметьте чаты, для которых нужны notify-сущности. Изменение списка перезагружает интеграцию (известно чатов: {chats_count}).",
+        "data": {
+          "notify_chats": "Чаты, для которых создать notify-сущности"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "MAX отклонил login token; требуется повторная авторизация."
+    },
+    "cannot_connect": {
+      "message": "Не удалось подключиться к API MAX."
+    },
+    "send_queue_full": {
+      "message": "Очередь отправки MAX переполнена; сообщение не поставлено в очередь."
+    }
+  }
+}

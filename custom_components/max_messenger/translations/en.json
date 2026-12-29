@@ -1,0 +1,53 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect a MAX account",
+        "description": "Paste the login token from an existing pymax session. Get it with tools/extract_token.py run against the session.db of the old MAX→MQTT bridge (stop the bridge first: two clients on one account conflict).",
+        "data": {
+          "token": "Login token"
+        }
+      },
+      "notify_chats": {
+        "title": "Pick notification chats",
+        "description": "Each selected chat gets its own notify entity ({chats_count} chats found on the account). You can change the list later via Configure.",
+        "data": {
+          "notify_chats": "Chats that get a notify entity"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect the MAX account",
+        "description": "The old login token was rejected by MAX. Paste a fresh token (tools/extract_token.py against the bridge session.db)."
+      }
+    },
+    "error": {
+      "auth_failed": "MAX rejected the token (FAIL_LOGIN_TOKEN). Check that the bridge is stopped and extract the token again.",
+      "cannot_connect": "Could not reach the MAX API. Check internet access from the HA host and try again."
+    },
+    "abort": {
+      "reauth_successful": "The MAX account was reconnected."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Notification chats",
+        "description": "Select the chats that should have notify entities. Adding or removing chats reloads the integration ({chats_count} chats known).",
+        "data": {
+          "notify_chats": "Chats that get a notify entity"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "MAX rejected the login token; please reauthenticate."
+    },
+    "cannot_connect": {
+      "message": "Could not connect to the MAX API."
+    },
+    "send_queue_full": {
+      "message": "The MAX send queue is full; message was not queued."
+    }
+  }
+}

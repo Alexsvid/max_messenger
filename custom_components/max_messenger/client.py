@@ -1,0 +1,383 @@
+"""pymax client lifecycle for the MAX Messenger integration.
+
+`MaxBridge` owns the long-lived `WebClient` for one config entry: it connects in
+a background task (pymax `start()` blocks until the connection closes), caches
+the chat list from the login handshake and serialises outgoing messages through
+a small queue so photo uploads never race each other.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+from uuid import uuid4
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from pymax import ExtraConfig, Photo, WebClient
+from pymax.exceptions import ApiError
+from pymax.protocol.enums import Opcode
+
+from .const import (
+    CONF_TOKEN,
+    CONNECT_TIMEOUT,
+    DOMAIN,
+    QUEUE_MAX_SIZE,
+    SEND_THROTTLE,
+    SESSION_DIR_NAME,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+# Same markers pymax itself uses to detect a revoked login token
+# (App._is_invalid_login_token_error).
+_AUTH_TOKEN_ERRORS = ("FAIL_LOGIN_TOKEN", "FAIL_LOGOUT_ALL")
+
+
+class MaxAuthError(Exception):
+    """The MAX login token is invalid or has been revoked."""
+
+
+class MaxConnectionError(Exception):
+    """Could not reach the MAX API."""
+
+
+class MaxSendError(Exception):
+    """A message could not be queued for delivery."""
+
+
+def is_auth_error(exc: Exception) -> bool:
+    """True if the exception means the login token is no longer accepted."""
+    return (
+        isinstance(exc, ApiError)
+        and exc.opcode == Opcode.LOGIN
+        and any(err in (exc.error, exc.message) for err in _AUTH_TOKEN_ERRORS)
+    )
+
+
+def session_path_for(hass: HomeAssistant, entry_id: str) -> Path:
+    """SQLite session file for an entry inside <config>/max_messenger/."""
+    return Path(hass.config.path(SESSION_DIR_NAME)) / f"{entry_id}.db"
+
+
+def remove_session_files(hass: HomeAssistant, entry_id: str) -> None:
+    """Delete stale session files (used after reauth with a fresh token)."""
+    base = session_path_for(hass, entry_id)
+    for stale in base.parent.glob(f"{base.name}*"):
+        try:
+            stale.unlink()
+            _LOGGER.debug("removed stale session file %s", stale)
+        except OSError as exc:
+            _LOGGER.warning("could not remove %s: %s", stale, exc)
+
+
+def _build_client(token: str, session_name: str, work_dir: Path, *, persist: bool) -> WebClient:
+    """Create a WebClient from a token.
+
+    persist=False is used for one-shot validation (config/reauth flows); it
+    keeps everything in memory so no session files are left behind.
+    """
+    return WebClient(
+        session_name=session_name,
+        work_dir=str(work_dir),
+        extra_config=ExtraConfig(
+            token=token,
+            log_level="WARNING",
+            reconnect=persist,
+            relogin=False,  # revoked tokens go through HA reauth instead
+            persist_session=persist,
+        ),
+    )
+
+
+@dataclass(slots=True)
+class SendJob:
+    """One outgoing message."""
+
+    chat_id: int
+    text: str | None
+    photo: Photo | None = None
+
+
+class MaxBridge:
+    """Manage the pymax client for a single config entry."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.chats: dict[int, str] = {}
+        # Set while the login handshake is done; cleared if the client dies.
+        self.connected = asyncio.Event()
+        self._client: WebClient | None = None
+        self._start_task: asyncio.Task | None = None
+        self._worker_task: asyncio.Task | None = None
+        self._queue: asyncio.Queue[SendJob] = asyncio.Queue(maxsize=QUEUE_MAX_SIZE)
+        self._closing = False
+        self._availability_listeners: list[Callable[[], None]] = []
+
+    async def async_connect(self) -> None:
+        """Start the client and wait for the login handshake.
+
+        Raises MaxAuthError / MaxConnectionError so `__init__.py` can map them
+        to HA exceptions.
+        """
+        session_path = session_path_for(self.hass, self.entry.entry_id)
+        session_path.parent.mkdir(parents=True, exist_ok=True)
+        client = _build_client(
+            self.entry.data[CONF_TOKEN], session_path.name, session_path.parent,
+            persist=True,
+        )
+
+        handshake_done = asyncio.Event()
+        run_error: list[Exception] = []
+
+        @client.on_start()
+        async def _on_started(started_client: WebClient) -> None:
+            """Fires after every successful login; carries the chat list."""
+            self.chats = {
+                chat.id: (chat.title or f"MAX {chat.id}")
+                for chat in (started_client.chats or [])
+            }
+            _LOGGER.debug("handshake done: chats=%d", len(self.chats))
+            if not self._closing:
+                was_connected = self.connected.is_set()
+                self.connected.set()
+                if not was_connected:
+                    self._notify_availability()
+            handshake_done.set()
+
+        async def _run() -> None:
+            """Wrapper around blocking client.start() that transports errors."""
+            try:
+                await client.start()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - classified below
+                run_error.append(exc)
+                _LOGGER.debug("client task finished with error: %s", exc)
+            if self._closing:
+                return
+            if self.connected.is_set():
+                # We were up before: the client died while running.
+                self.connected.clear()
+                self._notify_availability()
+                self._handle_runtime_error(run_error[0] if run_error else None)
+            handshake_done.set()  # also wakes up a still-connecting caller
+
+        self._start_task = self.hass.async_create_background_task(
+            _run(), f"{DOMAIN}-client-{self.entry.entry_id}"
+        )
+        try:
+            await asyncio.wait_for(handshake_done.wait(), CONNECT_TIMEOUT)
+        except TimeoutError:
+            self._closing = True
+            try:
+                await asyncio.wait_for(client.stop(), 10)
+            except Exception:  # noqa: BLE001 - stop must not mask the real error
+                pass
+            raise MaxConnectionError(
+                f"No handshake from MAX within {CONNECT_TIMEOUT:g} s"
+            ) from None
+
+        if run_error:
+            exc = run_error[0]
+            if is_auth_error(exc):
+                raise MaxAuthError(str(exc)) from exc
+            raise MaxConnectionError(str(exc)) from exc
+
+        self._client = client
+        self.connected.set()
+        self._worker_task = self.hass.async_create_background_task(
+            self._worker(), f"{DOMAIN}-worker-{self.entry.entry_id}"
+        )
+        _LOGGER.info("connected to MAX, chats known: %d", len(self.chats))
+
+    def _handle_runtime_error(self, exc: Exception | None) -> None:
+        """A running client died: reauth on revoked token, log otherwise."""
+        if exc is not None and is_auth_error(exc):
+            _LOGGER.warning("MAX token revoked; starting reauth")
+            self.entry.async_start_reauth(self.hass)
+        else:
+            _LOGGER.error("MAX client stopped unexpectedly: %s", exc)
+
+    # ------------------------------------------------------------------
+    # Sending
+    # ------------------------------------------------------------------
+
+    async def async_send(self, job: SendJob) -> None:
+        """Queue a message; raises if the queue is full (never blocks)."""
+        try:
+            self._queue.put_nowait(job)
+        except asyncio.QueueFull as exc:
+            raise MaxSendError("MAX send queue is full") from exc
+
+    async def _worker(self) -> None:
+        """Serialise outgoing messages with a small throttle between them."""
+        while True:
+            job = await self._queue.get()
+            try:
+                await self._send_with_retry(job)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad message must not kill the worker
+                _LOGGER.exception(
+                    "failed to deliver message to chat %s (dropped)", job.chat_id
+                )
+            finally:
+                self._queue.task_done()
+            await asyncio.sleep(SEND_THROTTLE)
+
+    async def _send_with_retry(self, job: SendJob, attempts: int = 2) -> None:
+        """Send once, retry once after a short pause on transient failures."""
+        last_exc: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                await self._client.send_message(
+                    chat_id=job.chat_id,
+                    text=job.text,
+                    attachments=[job.photo] if job.photo else None,
+                )
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if is_auth_error(exc):
+                    self.connected.clear()
+                    self._notify_availability()
+                    self.entry.async_start_reauth(self.hass)
+                    raise
+                last_exc = exc
+                _LOGGER.warning(
+                    "send to chat %s failed (attempt %d/%d): %s",
+                    job.chat_id,
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                if attempt < attempts:
+                    await asyncio.sleep(5)
+        if last_exc is not None:
+            raise last_exc
+
+    # ------------------------------------------------------------------
+    # Availability plumbing for entities
+    # ------------------------------------------------------------------
+
+    def async_register_availability_listener(
+        self, listener: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Call `listener` whenever connection state may have changed."""
+
+        def _remove() -> None:
+            if listener in self._availability_listeners:
+                self._availability_listeners.remove(listener)
+
+        self._availability_listeners.append(listener)
+        return _remove
+
+    def _notify_availability(self) -> None:
+        for listener in self._availability_listeners:
+            try:
+                listener()
+            except Exception:  # noqa: BLE001 - listeners must never break the bridge
+                _LOGGER.exception("availability listener failed")
+
+    # ------------------------------------------------------------------
+    # Shutdown
+    # ------------------------------------------------------------------
+
+    async def async_shutdown(self) -> None:
+        """Stop the worker and the pymax client."""
+        self._closing = True
+        self.connected.clear()
+        if self._worker_task is not None:
+            self._worker_task.cancel()
+        dropped = self._queue.qsize()
+        if dropped:
+            _LOGGER.warning("dropping %d queued messages on shutdown", dropped)
+        if self._client is not None:
+            try:
+                await self._client.stop()
+            except Exception:  # noqa: BLE001 - shutdown must not raise
+                _LOGGER.exception("error while stopping pymax client")
+        if self._start_task is not None:
+            try:
+                await self._start_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug("client task ended with error during shutdown")
+        self._start_task = None
+        self._worker_task = None
+        self._client = None
+
+
+async def async_fetch_chats_with_token(
+    hass: HomeAssistant, token: str
+) -> dict[int, str]:
+    """One-shot connect used by the config/reauth flows: log in, read chats, leave.
+
+    Raises MaxAuthError / MaxConnectionError. Uses persist_session=False so
+    validation never touches the real session files.
+    """
+    work_dir = Path(hass.config.path(SESSION_DIR_NAME))
+    work_dir.mkdir(parents=True, exist_ok=True)
+    client = _build_client(
+        token, f"flow-{uuid4().hex}.db", work_dir, persist=False
+    )
+
+    chats: dict[int, str] = {}
+    handshake_done = asyncio.Event()
+    run_error: list[Exception] = []
+
+    @client.on_start()
+    async def _on_started(started_client: WebClient) -> None:
+        chats.update(
+            {
+                chat.id: (chat.title or f"MAX {chat.id}")
+                for chat in (started_client.chats or [])
+            }
+        )
+        handshake_done.set()
+
+    async def _run() -> None:
+        try:
+            await client.start()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classified below
+            run_error.append(exc)
+        handshake_done.set()
+
+    task = hass.async_create_background_task(_run(), f"{DOMAIN}-flow-probe")
+    error: Exception | None = None
+    try:
+        await asyncio.wait_for(handshake_done.wait(), CONNECT_TIMEOUT)
+    except TimeoutError:
+        error = MaxConnectionError(f"No handshake within {CONNECT_TIMEOUT:g} s")
+    finally:
+        # stop() makes client.start() return, which ends the probe task.
+        try:
+            await client.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await asyncio.wait_for(task, 10)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            task.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+
+    if error is not None:
+        raise error
+    if run_error:
+        exc = run_error[0]
+        if is_auth_error(exc):
+            raise MaxAuthError(str(exc)) from exc
+        raise MaxConnectionError(str(exc)) from exc
+    if not chats:
+        raise MaxConnectionError("handshake succeeded but returned no chats")
+    return chats
