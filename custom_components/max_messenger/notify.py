@@ -95,3 +95,22 @@ class MaxNotifyEntity(NotifyEntity):
             )
         except MaxSendError as exc:
             raise HomeAssistantError(str(exc)) from exc
+
+    async def async_send_max_message(
+        self,
+        message: str,
+        title: str | None = None,
+        image: str | None = None,
+        image_url: str | None = None,
+        reply_to: int | None = None,
+        **kwargs,
+    ) -> None:
+        """Entry point for the max_messenger.send_message entity service."""
+        data: dict = {}
+        if image:
+            data["image"] = image
+        if image_url:
+            data["image_url"] = image_url
+        if reply_to:
+            data["reply_to"] = reply_to
+        await self.async_send_message(message, title=title, data=data)

@@ -49,5 +49,29 @@
     "send_queue_full": {
       "message": "The MAX send queue is full; message was not queued."
     }
+  },
+  "services": {
+    "send_message": {
+      "name": "Send MAX message",
+      "description": "Sends text with an optional photo to the selected MAX chat.",
+      "fields": {
+        "message": {
+          "name": "Message",
+          "description": "Message text."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Optional title, sent as the first line."
+        },
+        "image": {
+          "name": "Image",
+          "description": "Camera entity_id (snapshot taken inside HA), http(s) URL or an allowed local path."
+        },
+        "image_url": {
+          "name": "Image URL",
+          "description": "http(s) URL of the image to download and send."
+        }
+      }
+    }
   }
 }

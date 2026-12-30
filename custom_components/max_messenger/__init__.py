@@ -11,6 +11,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .client import MaxAuthError, MaxBridge, MaxConnectionError
 from .const import DOMAIN, PLATFORMS
+from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = bridge
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    async_setup_services(hass)
     return True
 
 

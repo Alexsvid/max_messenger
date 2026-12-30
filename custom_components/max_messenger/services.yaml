@@ -1,0 +1,23 @@
+send_message:
+  target:
+    entity:
+      integration: max_messenger
+      domain: notify
+  fields:
+    message:
+      required: true
+      example: "Кто-то у ворот"
+      selector:
+        text:
+    title:
+      example: "Движение во дворе"
+      selector:
+        text:
+    image:
+      example: camera.yard
+      selector:
+        text:
+    image_url:
+      example: "http://192.168.1.50:5000/api/xxx/snapshot.jpg"
+      selector:
+        text:
