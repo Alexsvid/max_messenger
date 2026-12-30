@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -17,14 +19,18 @@ from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from pymax import ExtraConfig, Photo, WebClient
 from pymax.exceptions import ApiError
 from pymax.protocol.enums import Opcode
 
 from .const import (
     CONF_TOKEN,
+    CONF_WATCH_CHANNELS,
     CONNECT_TIMEOUT,
     DOMAIN,
+    EVENT_MAX_MESSAGE,
+    MESSAGE_DEDUP_WINDOW,
     QUEUE_MAX_SIZE,
     SEND_THROTTLE,
     SESSION_DIR_NAME,
@@ -35,6 +41,11 @@ _LOGGER = logging.getLogger(__name__)
 # Same markers pymax itself uses to detect a revoked login token
 # (App._is_invalid_login_token_error).
 _AUTH_TOKEN_ERRORS = ("FAIL_LOGIN_TOKEN", "FAIL_LOGOUT_ALL")
+
+URL_RE = re.compile(r"https?://\S+")
+
+# Messages of these types are service events (pins, joins, calls), not content.
+SERVICE_MESSAGE_TYPES = {"SERVICE", "SYSTEM", "CONTROL"}
 
 
 class MaxAuthError(Exception):
@@ -56,6 +67,11 @@ def is_auth_error(exc: Exception) -> bool:
         and exc.opcode == Opcode.LOGIN
         and any(err in (exc.error, exc.message) for err in _AUTH_TOKEN_ERRORS)
     )
+
+
+def dedup_key(text: str) -> str:
+    """Key used to detect repeated messages: no URLs, collapsed, casefolded."""
+    return re.sub(r"\s+", " ", text).strip().casefold()
 
 
 def session_path_for(hass: HomeAssistant, entry_id: str) -> Path:
@@ -109,6 +125,8 @@ class MaxBridge:
         self.hass = hass
         self.entry = entry
         self.chats: dict[int, str] = {}
+        # Last incoming message per watched channel (sensor state source).
+        self.last_messages: dict[int, dict] = {}
         # Set while the login handshake is done; cleared if the client dies.
         self.connected = asyncio.Event()
         self._client: WebClient | None = None
@@ -117,6 +135,16 @@ class MaxBridge:
         self._queue: asyncio.Queue[SendJob] = asyncio.Queue(maxsize=QUEUE_MAX_SIZE)
         self._closing = False
         self._availability_listeners: list[Callable[[], None]] = []
+        self._message_listeners: list[Callable[[], None]] = []
+        self._dedup: deque[str] = deque(maxlen=MESSAGE_DEDUP_WINDOW)
+
+    @property
+    def watch_channels(self) -> set[int]:
+        """Chat ids selected for incoming events/sensors (live from options)."""
+        try:
+            return {int(c) for c in self.entry.options.get(CONF_WATCH_CHANNELS, [])}
+        except (TypeError, ValueError):
+            return set()
 
     async def async_connect(self) -> None:
         """Start the client and wait for the login handshake.
@@ -146,8 +174,13 @@ class MaxBridge:
                 was_connected = self.connected.is_set()
                 self.connected.set()
                 if not was_connected:
-                    self._notify_availability()
+                    self._notify_state_listeners()
             handshake_done.set()
+
+        @client.on_message()
+        async def _on_message(message, started_client: WebClient) -> None:
+            """New message from any chat; filtered to watched channels."""
+            self._handle_incoming(message, started_client)
 
         async def _run() -> None:
             """Wrapper around blocking client.start() that transports errors."""
@@ -163,7 +196,7 @@ class MaxBridge:
             if self.connected.is_set():
                 # We were up before: the client died while running.
                 self.connected.clear()
-                self._notify_availability()
+                self._notify_state_listeners()
                 self._handle_runtime_error(run_error[0] if run_error else None)
             handshake_done.set()  # also wakes up a still-connecting caller
 
@@ -202,6 +235,79 @@ class MaxBridge:
             self.entry.async_start_reauth(self.hass)
         else:
             _LOGGER.error("MAX client stopped unexpectedly: %s", exc)
+
+    # ------------------------------------------------------------------
+    # Incoming messages
+    # ------------------------------------------------------------------
+
+    def _handle_incoming(self, message, client: WebClient) -> None:
+        """Filter an incoming message and publish it to HA.
+
+        Mirrors the old MQTT bridge: own/service/textless messages are skipped,
+        URLs are stripped, cross-channel dedup over a small window.
+        """
+        if self._closing:
+            return
+        try:
+            if message.chat_id not in self.watch_channels:
+                _LOGGER.debug("skip message from unwatched chat=%s", message.chat_id)
+                return
+            if self._is_own_message(message, client):
+                _LOGGER.debug(
+                    "skip own message chat=%s msg=%s", message.chat_id, message.id
+                )
+                return
+            if self._is_service_message(message):
+                _LOGGER.debug(
+                    "skip service message chat=%s msg=%s", message.chat_id, message.id
+                )
+                return
+
+            text = URL_RE.sub("", message.text or "")
+            if not text.strip():
+                _LOGGER.debug(
+                    "skip textless message chat=%s msg=%s", message.chat_id, message.id
+                )
+                return
+
+            key = dedup_key(text)
+            if key in self._dedup:
+                _LOGGER.debug(
+                    "skip duplicate chat=%s msg=%s", message.chat_id, message.id
+                )
+                return
+            self._dedup.append(key)
+
+            payload = {
+                "chat_id": message.chat_id,
+                "chat_title": self.chats.get(message.chat_id, f"MAX {message.chat_id}"),
+                "message_id": message.id,
+                "sender": message.sender,
+                "text": text.strip(),
+                "time": dt_util.utcnow().isoformat(),
+            }
+            self.last_messages[message.chat_id] = payload
+            self.hass.bus.async_fire(EVENT_MAX_MESSAGE, payload)
+            self._notify_state_listeners()
+            _LOGGER.info(
+                "incoming chat=%s msg=%s len=%d", message.chat_id, message.id, len(text)
+            )
+        except Exception:  # noqa: BLE001 - a handler error must not kill the client
+            _LOGGER.exception("failed to handle incoming MAX message")
+
+    def _is_own_message(self, message, client: WebClient) -> bool:
+        """True if the message was sent by the bot account itself."""
+        me = client.me
+        return me is not None and message.sender == me.contact.id
+
+    def _is_service_message(self, message) -> bool:
+        """True for service events (pins, joins, calls, etc.)."""
+        if (getattr(message, "type", None) or "").upper() in SERVICE_MESSAGE_TYPES:
+            return True
+        return any(
+            getattr(attachment, "type", None) == "CONTROL"
+            for attachment in (getattr(message, "attaches", None) or [])
+        )
 
     # ------------------------------------------------------------------
     # Sending
@@ -246,7 +352,7 @@ class MaxBridge:
             except Exception as exc:  # noqa: BLE001
                 if is_auth_error(exc):
                     self.connected.clear()
-                    self._notify_availability()
+                    self._notify_state_listeners()
                     self.entry.async_start_reauth(self.hass)
                     raise
                 last_exc = exc
@@ -266,10 +372,10 @@ class MaxBridge:
     # Availability plumbing for entities
     # ------------------------------------------------------------------
 
-    def async_register_availability_listener(
+    def async_register_state_listener(
         self, listener: Callable[[], None]
     ) -> Callable[[], None]:
-        """Call `listener` whenever connection state may have changed."""
+        """Call `listener` when connection state changes or a message arrives."""
 
         def _remove() -> None:
             if listener in self._availability_listeners:
@@ -278,12 +384,24 @@ class MaxBridge:
         self._availability_listeners.append(listener)
         return _remove
 
-    def _notify_availability(self) -> None:
-        for listener in self._availability_listeners:
+    def async_register_message_listener(
+        self, listener: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Call `listener` when a new incoming message is stored."""
+
+        def _remove() -> None:
+            if listener in self._message_listeners:
+                self._message_listeners.remove(listener)
+
+        self._message_listeners.append(listener)
+        return _remove
+
+    def _notify_state_listeners(self) -> None:
+        for listener in self._availability_listeners + self._message_listeners:
             try:
                 listener()
             except Exception:  # noqa: BLE001 - listeners must never break the bridge
-                _LOGGER.exception("availability listener failed")
+                _LOGGER.exception("state listener failed")
 
     # ------------------------------------------------------------------
     # Shutdown

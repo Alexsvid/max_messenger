@@ -31,10 +31,14 @@
   "options": {
     "step": {
       "init": {
-        "title": "Notification chats",
-        "description": "Select the chats that should have notify entities. Adding or removing chats reloads the integration ({chats_count} chats known).",
+        "title": "Чаты и каналы",
+        "description": "Выберите чаты-получатели уведомлений и каналы для отслеживания. Изменение списка перезагружает интеграцию (известно чатов: {chats_count}).",
         "data": {
-          "notify_chats": "Chats that get a notify entity"
+          "notify_chats": "Чаты, для которых создать notify-сущности",
+          "watch_channels": "Каналы для отслеживания: новые сообщения становятся событием max_messenger_message и сенсорами"
+        },
+        "data_description": {
+          "watch_channels": "Только сообщения с текстом; свои и служебные пропускаются, ссылки вырезаются."
         }
       }
     }

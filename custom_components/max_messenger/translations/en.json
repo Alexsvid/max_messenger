@@ -2,74 +2,78 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect a MAX account",
-        "description": "Paste the login token from an existing pymax session. Get it with tools/extract_token.py run against the session.db of the old MAX→MQTT bridge (stop the bridge first: two clients on one account conflict).",
+        "title": "Подключение аккаунта MAX",
+        "description": "Вставьте login token из готовой pymax-сессии. Получите его скриптом tools/extract_token.py по session.db старого моста MAX→MQTT (мост заранее остановите: два клиента на одном аккаунте конфликтуют).",
         "data": {
           "token": "Login token"
         }
       },
       "notify_chats": {
-        "title": "Pick notification chats",
-        "description": "Each selected chat gets its own notify entity ({chats_count} chats found on the account). You can change the list later via Configure.",
+        "title": "Выбор чатов для уведомлений",
+        "description": "Для каждого выбранного чата будет создана своя notify-сущность (на аккаунте найдено чатов: {chats_count}). Список можно менять позже через «Настроить».",
         "data": {
-          "notify_chats": "Chats that get a notify entity"
+          "notify_chats": "Чаты, для которых создать notify-сущности"
         }
       },
       "reauth_confirm": {
-        "title": "Reconnect the MAX account",
-        "description": "The old login token was rejected by MAX. Paste a fresh token (tools/extract_token.py against the bridge session.db)."
+        "title": "Переподключение аккаунта MAX",
+        "description": "MAX отклонил прежний login token. Вставьте свежий (tools/extract_token.py по session.db моста)."
       }
     },
     "error": {
-      "auth_failed": "MAX rejected the token (FAIL_LOGIN_TOKEN). Check that the bridge is stopped and extract the token again.",
-      "cannot_connect": "Could not reach the MAX API. Check internet access from the HA host and try again."
+      "auth_failed": "MAX отклонил токен (FAIL_LOGIN_TOKEN). Убедитесь, что мост остановлен, и извлеките токен заново.",
+      "cannot_connect": "Не удалось связаться с API MAX. Проверьте интернет на хосте HA и повторите."
     },
     "abort": {
-      "reauth_successful": "The MAX account was reconnected."
+      "reauth_successful": "Аккаунт MAX переподключён."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Notification chats",
-        "description": "Select the chats that should have notify entities. Adding or removing chats reloads the integration ({chats_count} chats known).",
+        "title": "Чаты и каналы",
+        "description": "Выберите чаты-получатели уведомлений и каналы для отслеживания. Изменение списка перезагружает интеграцию (известно чатов: {chats_count}).",
         "data": {
-          "notify_chats": "Chats that get a notify entity"
+          "notify_chats": "Чаты, для которых создать notify-сущности",
+          "watch_channels": "Каналы для отслеживания: новые сообщения становятся событием max_messenger_message и сенсорами"
+        },
+        "data_description": {
+          "watch_channels": "Только сообщения с текстом; свои и служебные пропускаются, ссылки вырезаются."
         }
       }
     }
   },
   "exceptions": {
     "auth_failed": {
-      "message": "MAX rejected the login token; please reauthenticate."
+      "message": "MAX отклонил login token; требуется повторная авторизация."
     },
     "cannot_connect": {
-      "message": "Could not connect to the MAX API."
+      "message": "Не удалось подключиться к API MAX."
     },
     "send_queue_full": {
-      "message": "The MAX send queue is full; message was not queued."
+      "message": "Очередь отправки MAX переполнена; сообщение не поставлено в очередь."
     }
   },
   "services": {
     "send_message": {
-      "name": "Send MAX message",
-      "description": "Sends text with an optional photo to the selected MAX chat.",
+      "name": "Отправить сообщение в MAX",
+      "description": "Отправляет текст с необязательным фото в выбранный чат MAX.",
       "fields": {
         "message": {
-          "name": "Message",
-          "description": "Message text."
+          "name": "Сообщение",
+          "description": "Текст сообщения."
         },
         "title": {
-          "name": "Title",
-          "description": "Optional title, sent as the first line."
+          "name": "Заголовок",
+          "description": "Необязательный заголовок, уходит первой строкой."
         },
         "image": {
-          "name": "Image",
-          "description": "Camera entity_id (snapshot taken inside HA), http(s) URL or an allowed local path."
+          "name": "Изображение",
+          "description": "entity_id камеры (кадр снимается внутри HA), http(s)-URL или разрешённый локальный путь."
         },
         "image_url": {
-          "name": "Image URL",
-          "description": "http(s) URL of the image to download and send."
+          "name": "URL изображения",
+          "description": "http(s)-адрес изображения для скачивания и отправки."
         }
       }
     }

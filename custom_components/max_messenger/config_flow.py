@@ -38,24 +38,26 @@ _TOKEN_SCHEMA = vol.Schema(
 )
 
 
-def _chat_selector(chats: dict[int, str], defaults: set[str] | None = None):
-    """Multiselect schema over known chats (string ids, so JSON stays clean)."""
+def _chat_selector(
+    chats: dict[int, str],
+    defaults: set[str] | None = None,
+    field: str = CONF_NOTIFY_CHATS,
+) -> dict:
+    """Selector markers over known chats (string ids, so JSON stays clean)."""
     known = {str(chat_id): title for chat_id, title in sorted(chats.items())}
     for chat_id in defaults or set():
         known.setdefault(chat_id, f"MAX {chat_id}")
     options = [SelectOptionDict(value=value, label=label) for value, label in known.items()]
-    return vol.Schema(
-        {
-            vol.Required(
-                CONF_NOTIFY_CHATS,
-                default=sorted(defaults or set()),
-            ): SelectSelector(
-                SelectSelectorConfig(
-                    options=options, multiple=True, mode=SelectSelectorMode.DROPDOWN
-                )
+    return {
+        vol.Required(
+            field,
+            default=sorted(defaults or set()),
+        ): SelectSelector(
+            SelectSelectorConfig(
+                options=options, multiple=True, mode=SelectSelectorMode.DROPDOWN
             )
-        }
-    )
+        )
+    }
 
 
 async def _validate_token(hass: HomeAssistant, token: str) -> dict[int, str]:
@@ -104,7 +106,7 @@ class MaxMessengerConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         return self.async_show_form(
             step_id="notify_chats",
-            data_schema=_chat_selector(self._chats),
+            data_schema=vol.Schema(_chat_selector(self._chats)),
             description_placeholders={"chats_count": str(len(self._chats))},
         )
 

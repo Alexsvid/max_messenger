@@ -87,6 +87,35 @@ target:
   повтор при сбое сети, при отозванном токене — автоматический reauth.
 - Сущности помечаются «недоступна», пока нет связи с MAX.
 
+## Входящие сообщения (фаза 2)
+
+В настройках интеграции («Настроить») появился второй список — **каналы для
+отслеживания**. Для каждого выбранного канала:
+
+- **Сенсор** `sensor.<название канала>`: состояние — текст последнего сообщения,
+  атрибуты: `chat_id`, `message_id`, `sender`, `received`, полный `text`.
+- **Событие** `max_messenger_message` на шине событий HA. Триггер в автоматизации:
+
+```yaml
+trigger:
+  - platform: event
+    event_type: max_messenger_message
+    # опционально фильтр по каналу:
+    event_data:
+      chat_id: -1000000000000
+action:
+  - action: media_player.play_media
+    data:
+      media_content_type: dialog
+      media_content_id: '<speaker voice="zahar">{{ trigger.event.data.text }}</speaker>'
+    target:
+      entity_id: media_player.yandex_station_midi
+```
+
+Поля события: `chat_id`, `chat_title`, `message_id`, `sender`, `text`, `time`.
+Свои и служебные сообщения пропускаются, URL вырезаются, повторы фильтруются
+(окно 10 сообщений) — поведение прежнего MQTT-моста.
+
 ## Ограничения фазы 1
 
 - Только исходящие уведомления. Приём сообщений из каналов MAX — фаза 2.

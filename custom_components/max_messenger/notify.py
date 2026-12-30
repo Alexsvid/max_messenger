@@ -70,7 +70,7 @@ class MaxNotifyEntity(NotifyEntity):
         return self._bridge.connected.is_set()
 
     async def async_added_to_hass(self) -> None:
-        self._remove_listener = self._bridge.async_register_availability_listener(
+        self._remove_listener = self._bridge.async_register_state_listener(
             self.async_write_ha_state
         )
 
