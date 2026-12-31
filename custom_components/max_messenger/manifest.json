@@ -9,5 +9,5 @@
   "issue_tracker": "https://github.com/alexsviridov/max_messenger/issues",
   "loggers": ["pymax"],
   "requirements": ["maxapi-python==2.5.0"],
-  "version": "0.2.1"
+  "version": "0.2.2"
 }

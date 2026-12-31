@@ -25,6 +25,9 @@ CONNECT_TIMEOUT: Final = 30.0
 # MAX rate limits stay quiet.
 SEND_THROTTLE: Final = 1.0
 
+# Hard cap for one send attempt (photo upload included).
+SEND_TIMEOUT: Final = 120.0
+
 # Drop oldest... no: reject new jobs when the queue is full (HA shows an error).
 QUEUE_MAX_SIZE: Final = 200
 

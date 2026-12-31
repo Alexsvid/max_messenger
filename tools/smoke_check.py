@@ -84,20 +84,21 @@ def main() -> None:
     )
     bridge = client.MaxBridge(hass, entry)
     bridge.chats = {-100123: "Тестовый канал"}
+    fake_client = SimpleNamespace(me=SimpleNamespace(contact=SimpleNamespace(id=42)))
+    bridge._client = fake_client
     msg = SimpleNamespace(
         chat_id=-100123, id=1, text="Привет https://example.com", sender=777,
         type=None, attaches=[],
     )
-    fake_client = SimpleNamespace(me=SimpleNamespace(contact=SimpleNamespace(id=42)))
-    bridge._handle_incoming(msg, fake_client)
+    asyncio.run(bridge._async_handle_incoming(msg))
     assert hass.bus.async_fire.called, "event was not fired"
     assert hass.bus.async_fire.call_args[0][0] == EVENT_MAX_MESSAGE
     payload = hass.bus.async_fire.call_args[0][1]
     assert payload["text"] == "Привет" and payload["chat_title"] == "Тестовый канал"
-    bridge._handle_incoming(msg, fake_client)  # same text -> dedup, no second fire
+    asyncio.run(bridge._async_handle_incoming(msg))  # same text -> dedup, no second fire
     assert hass.bus.async_fire.call_count == 1
     own = SimpleNamespace(chat_id=-100123, id=2, text="моё", sender=42, type=None, attaches=[])
-    bridge._handle_incoming(own, fake_client)  # own message -> skipped
+    asyncio.run(bridge._async_handle_incoming(own))  # own message -> skipped
     assert hass.bus.async_fire.call_count == 1
     print("incoming pipeline OK (event fired once, dedup + own-filter work)")
 
