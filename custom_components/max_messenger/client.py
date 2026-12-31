@@ -137,6 +137,7 @@ class MaxBridge:
         self._availability_listeners: list[Callable[[], None]] = []
         self._message_listeners: list[Callable[[], None]] = []
         self._dedup: deque[str] = deque(maxlen=MESSAGE_DEDUP_WINDOW)
+        self._reconnect_task: asyncio.Task | None = None
 
     @property
     def watch_channels(self) -> set[int]:
@@ -206,7 +207,8 @@ class MaxBridge:
         try:
             await asyncio.wait_for(handshake_done.wait(), CONNECT_TIMEOUT)
         except TimeoutError:
-            self._closing = True
+            # Do NOT set _closing: the bridge stays alive and callers may
+            # retry via schedule_reconnect(); only shutdown sets _closing.
             try:
                 await asyncio.wait_for(client.stop(), 10)
             except Exception:  # noqa: BLE001 - stop must not mask the real error
@@ -229,12 +231,47 @@ class MaxBridge:
         _LOGGER.info("connected to MAX, chats known: %d", len(self.chats))
 
     def _handle_runtime_error(self, exc: Exception | None) -> None:
-        """A running client died: reauth on revoked token, log otherwise."""
+        """A running client died: reauth on revoked token, retry otherwise."""
         if exc is not None and is_auth_error(exc):
             _LOGGER.warning("MAX token revoked; starting reauth")
             self.entry.async_start_reauth(self.hass)
         else:
-            _LOGGER.error("MAX client stopped unexpectedly: %s", exc)
+            _LOGGER.error(
+                "MAX client stopped unexpectedly (%s); scheduling reconnect", exc
+            )
+            self.schedule_reconnect()
+
+    def schedule_reconnect(self) -> None:
+        """Keep trying to connect in the background until it succeeds."""
+        if self._closing or self.connected.is_set() or self._reconnect_task:
+            return
+        self._reconnect_task = self.hass.async_create_background_task(
+            self._reconnect_loop(), f"{DOMAIN}-reconnect-{self.entry.entry_id}"
+        )
+
+    async def _reconnect_loop(self) -> None:
+        """Retry the handshake with growing backoff until MAX answers."""
+        delay = 30
+        try:
+            while not self._closing and not self.connected.is_set():
+                await asyncio.sleep(delay)
+                if self._closing or self.connected.is_set():
+                    return
+                try:
+                    await self.async_connect()
+                    return
+                except MaxAuthError:
+                    self.entry.async_start_reauth(self.hass)
+                    return
+                except MaxConnectionError as exc:
+                    _LOGGER.debug(
+                        "reconnect failed (%s); next attempt in %s s", exc, delay
+                    )
+                    delay = min(delay * 2, 300)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._reconnect_task = None
 
     # ------------------------------------------------------------------
     # Incoming messages
@@ -411,6 +448,8 @@ class MaxBridge:
         """Stop the worker and the pymax client."""
         self._closing = True
         self.connected.clear()
+        if self._reconnect_task is not None:
+            self._reconnect_task.cancel()
         if self._worker_task is not None:
             self._worker_task.cancel()
         dropped = self._queue.qsize()
@@ -430,6 +469,7 @@ class MaxBridge:
                 _LOGGER.debug("client task ended with error during shutdown")
         self._start_task = None
         self._worker_task = None
+        self._reconnect_task = None
         self._client = None
 
 

@@ -6,7 +6,7 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv
 
 from .client import MaxAuthError, MaxBridge, MaxConnectionError
@@ -28,9 +28,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             translation_domain=DOMAIN, translation_key="auth_failed"
         ) from exc
     except MaxConnectionError as exc:
-        raise ConfigEntryError(
-            translation_domain=DOMAIN, translation_key="cannot_connect"
-        ) from exc
+        # Unreachable at startup is not fatal: entities are created right away
+        # (unavailable) and the bridge keeps retrying in the background.
+        _LOGGER.warning(
+            "MAX not reachable (%s); background reconnect started", exc
+        )
+        bridge.schedule_reconnect()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = bridge
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
